@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Revenue Analyzer — VisionQuantech</title>
+<style>
+body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:900px;margin:0 auto;padding:24px 16px;color:#111;line-height:1.5}
+h1{font-size:26px;margin:0 0 4px}h2{font-size:20px;margin-top:28px}
+p.sub{color:#555;margin:0 0 20px}
+label{display:block;font-weight:600;margin:14px 0 4px}
+input[type=text],input[type=number],input[type=date],textarea,select{width:100%;padding:9px 10px;border:1px solid #bbb;border-radius:6px;font:inherit;box-sizing:border-box}
+textarea{min-height:110px;font-family:ui-monospace,Menlo,monospace;font-size:13px}small{color:#666;font-weight:400}
+button{padding:10px 18px;border:0;border-radius:6px;background:#111;color:#fff;font:inherit;cursor:pointer;margin:12px 8px 0 0}
+button.secondary{background:#eee;color:#111}
+#status{color:#555;margin-top:10px}
+.card{border:1px solid #ddd;border-radius:8px;padding:14px 16px;margin:14px 0}
+.err{color:#b00020;white-space:pre-wrap}.note{color:#555;font-size:14px}
+table{border-collapse:collapse;width:100%;margin:10px 0;font-size:14px}
+th,td{border:1px solid #ddd;padding:5px 8px;text-align:left;vertical-align:top}
+th{background:#f5f5f5}pre{background:#f5f5f5;padding:10px;border-radius:6px;overflow:auto;font-size:13px}
+.bar{fill:#2563eb}.bar.neg{fill:#b00020}
+</style>
+</head>
+<body>
+<h1>Revenue Analyzer</h1>
+<p class="sub">Monthly revenue in, growth, concentration, seasonality and trend out. All figures come only from what you enter — nothing is estimated or pulled from elsewhere.</p>
+<form id="f" onsubmit="calc();return false;">
+<label>Monthly revenue (JSON list, consecutive months, YYYY-MM) * <small>JSON</small><textarea id="months">[{"month": "2025-01", "revenue": 100000}, {"month": "2025-02", "revenue": 110000}, {"month": "2025-03", "revenue": 121000}, {"month": "2025-04", "revenue": 110000}, {"month": "2025-05", "revenue": 120000}, {"month": "2025-06", "revenue": 130000}, {"month": "2025-07", "revenue": 140000}, {"month": "2025-08", "revenue": 150000}, {"month": "2025-09", "revenue": 160000}, {"month": "2025-10", "revenue": 170000}, {"month": "2025-11", "revenue": 180000}, {"month": "2025-12", "revenue": 190000}, {"month": "2026-01", "revenue": 200000}]</textarea></label>
+<label>Revenue by product (JSON, optional) <small>JSON</small><textarea id="by_product">[{"product": "Alpha", "revenue": 1200000}, {"product": "Beta", "revenue": 400000}, {"product": "Gamma", "revenue": 481000}]</textarea></label>
+<label>Revenue by channel (JSON, optional) <small>JSON</small><textarea id="by_channel">[{"channel": "Direct", "revenue": 1000000}, {"channel": "Partner", "revenue": 881000}]</textarea></label>
+<label>Revenue by customer (JSON, optional) <small>JSON</small><textarea id="by_customer">[{"customer": "Big Buyer", "revenue": 900000}, {"customer": "Small Fry", "revenue": 981000}]</textarea></label>
+<button type="submit">Analyze</button>
+<button type="button" class="secondary" onclick="saveInputs()">Save inputs in browser</button>
+<button type="button" class="secondary" onclick="exportCSV()">Export CSV</button>
+<button type="button" class="secondary" onclick="exportJSON()">Export JSON</button>
+</form>
+<p id="status"></p>
+<div id="out"></div>
+<script>
+function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+function inr(v){return 'Rs.'+Number(v).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});}
+function pct(v){return v===null||v===undefined?'n/a':(Math.round(v*100)/100)+'%';}
+function parseList(id,label){
+  var v=document.getElementById(id).value.trim();
+  if(!v) return [];
+  try{var j=JSON.parse(v); if(!Array.isArray(j)) throw new Error('must be a list'); return j;}
+  catch(e){throw new Error('Invalid JSON in '+label+': '+e.message);}
+}
+function validate(months){
+  if(!months.length) throw new Error('months must be a non-empty list');
+  var seen={};
+  months.forEach(function(m,i){
+    if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(m.month||'')) throw new Error('months['+i+'].month must be YYYY-MM');
+    if(seen[m.month]) throw new Error('duplicate month '+m.month);
+    seen[m.month]=1;
+    if(typeof m.revenue!=='number'||m.revenue<0) throw new Error('months['+i+'].revenue must be a number >= 0');
+  });
+  months.sort(function(a,b){return a.month<b.month?-1:1;});
+  for(var i=1;i<months.length;i++){
+    var a=months[i-1].month.split('-'), b=months[i].month.split('-');
+    var gap=(+b[0]-+a[0])*12+(+b[1]-+a[1]);
+    if(gap!==1) throw new Error('months must be consecutive (gap after '+months[i-1].month+')');
+  }
+}
+function concentration(rows,total){
+  if(!rows.length||total<=0) return {rows:[],top_share_pct:null,top_label:null,hhi:null,hhi_flag:null};
+  var ranked=rows.map(function(r){return {label:r.label||r.product||r.channel||r.customer,revenue:r.revenue,share_pct:r.revenue/total*100};}).sort(function(a,b){return b.revenue-a.revenue;});
+  var hhi=ranked.reduce(function(s,r){return s+r.share_pct*r.share_pct;},0);
+  var flag=hhi>2500?'highly concentrated (rule of thumb: HHI above 2500)':hhi>=1500?'moderately concentrated (rule of thumb: HHI 1500-2500)':'not concentrated (rule of thumb: HHI below 1500)';
+  return {rows:ranked,top_share_pct:ranked[0].share_pct,top_label:ranked[0].label,hhi:Math.round(hhi*10)/10,hhi_flag:flag};
+}
+function analyze(){
+  var months=parseList('months','months');
+  validate(months);
+  var by_product=parseList('by_product','by_product');
+  var by_channel=parseList('by_channel','by_channel');
+  var by_customer=parseList('by_customer','by_customer');
+  var revs=months.map(function(m){return m.revenue;});
+  var total=revs.reduce(function(a,b){return a+b;},0), n=months.length, avg=total/n;
+  var mom=[]; for(var i=1;i<n;i++){mom.push({month:months[i].month,growth_pct:months[i-1].revenue===0?null:(months[i].revenue-months[i-1].revenue)/months[i-1].revenue*100});}
+  var byKey={}; months.forEach(function(m){byKey[m.month]=m.revenue;});
+  var yoy=[]; months.forEach(function(m){var p=m.month.split('-');var prev=(+p[0]-1)+'-'+p[1];if(byKey[prev]!==undefined){yoy.push({month:m.month,growth_pct:byKey[prev]===0?null:(m.revenue-byKey[prev])/byKey[prev]*100});}});
+  var ma3=[]; for(var j=2;j<n;j++){ma3.push({month:months[j].month,ma3:(revs[j-2]+revs[j-1]+revs[j])/3});}
+  var xbar=(n-1)/2, num=0, den=0;
+  for(var k=0;k<n;k++){num+=(k-xbar)*(revs[k]-avg); den+=(k-xbar)*(k-xbar);}
+  var slope=den?num/den:0;
+  var trend=slope>0.005*avg?'rising':slope<-0.005*avg?'falling':'flat';
+  var best=months.reduce(function(a,b){return b.revenue>a.revenue?b:a;});
+  var worst=months.reduce(function(a,b){return b.revenue<a.revenue?b:a;});
+  var MN=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  var season=[]; for(var cm=1;cm<=12;cm++){var vals=months.filter(function(m){return +m.month.split('-')[1]===cm;}).map(function(m){return m.revenue;}); if(vals.length) season.push({month_name:MN[cm-1],avg_revenue:vals.reduce(function(a,b){return a+b;},0)/vals.length,observations:vals.length});}
+  var peak=season.length?season.reduce(function(a,b){return b.avg_revenue>a.avg_revenue?b:a;}):null;
+  var trough=season.length?season.reduce(function(a,b){return b.avg_revenue<a.avg_revenue?b:a;}):null;
+  return {months:months,total:total,avg:avg,mom:mom,yoy:yoy,ma3:ma3,slope:Math.round(slope*100)/100,trend:trend,best:best,worst:worst,season:season,peak:peak,trough:trough,
+    conc_product:concentration(by_product,total),conc_channel:concentration(by_channel,total),conc_customer:concentration(by_customer,total)};
+}
+function chart(months){
+  var max=Math.max.apply(null,months.map(function(m){return m.revenue;}))||1;
+  var W=860,BH=180,BW=Math.max(8,Math.floor((W-40)/months.length)-4);
+  var h='<svg width="100%" viewBox="0 0 '+W+' '+(BH+30)+'" role="img" aria-label="Monthly revenue bar chart">';
+  months.forEach(function(m,i){
+    var bh=Math.round(m.revenue/max*BH), x=20+i*(BW+4), y=BH-bh;
+    h+='<rect class="bar" x="'+x+'" y="'+y+'" width="'+BW+'" height="'+bh+'"><title>'+esc(m.month)+': '+esc(inr(m.revenue))+'</title></rect>';
+    if(months.length<=14) h+='<text x="'+(x+BW/2)+'" y="'+(BH+16)+'" font-size="10" text-anchor="middle">'+esc(m.month.slice(5))+'</text>';
+  });
+  return h+'</svg>';
+}
+function concTable(c,label){
+  if(c.hhi===null) return '<p><b>'+esc(label)+':</b> no data entered.</p>';
+  var h='<p><b>'+esc(label)+':</b> top '+esc(c.top_label)+' at '+pct(c.top_share_pct)+', HHI '+c.hhi+' — '+esc(c.hhi_flag)+'.</p><table><tr><th>Name</th><th>Revenue</th><th>Share</th></tr>';
+  c.rows.forEach(function(r){h+='<tr><td>'+esc(r.label)+'</td><td>'+inr(r.revenue)+'</td><td>'+pct(r.share_pct)+'</td></tr>';});
+  return h+'</table>';
+}
+function calc(){
+  var out=document.getElementById('out');
+  try{var r=analyze();}catch(e){out.innerHTML='<p class="err">'+esc(e.message)+'</p>';return;}
+  window._last=r;
+  var h='<div class="card"><h2>Revenue '+esc(r.months[0].month)+' to '+esc(r.months[r.months.length-1].month)+'</h2>';
+  h+='<p><b>Total revenue:</b> '+inr(r.total)+' over '+r.months.length+' months &nbsp;|&nbsp; <b>Average monthly:</b> '+inr(r.avg)+'</p>';
+  h+='<p><b>Best month:</b> '+esc(r.best.month)+' ('+inr(r.best.revenue)+') &nbsp;|&nbsp; <b>Worst month:</b> '+esc(r.worst.month)+' ('+inr(r.worst.revenue)+')</p>';
+  h+='<p><b>Trend:</b> '+esc(r.trend)+' (least-squares slope '+inr(r.slope)+' per month)</p>';
+  h+=chart(r.months);
+  h+='<h3>Month-on-month growth</h3><table><tr><th>Month</th><th>Growth</th></tr>'+r.mom.map(function(g){return '<tr><td>'+esc(g.month)+'</td><td>'+pct(g.growth_pct)+'</td></tr>';}).join('')+'</table>';
+  if(r.yoy.length) h+='<h3>Year-on-year growth</h3><table><tr><th>Month</th><th>Growth</th></tr>'+r.yoy.map(function(g){return '<tr><td>'+esc(g.month)+'</td><td>'+pct(g.growth_pct)+'</td></tr>';}).join('')+'</table>';
+  h+='<h3>3-month moving average</h3><table><tr><th>Month</th><th>Average</th></tr>'+r.ma3.map(function(g){return '<tr><td>'+esc(g.month)+'</td><td>'+inr(g.ma3)+'</td></tr>';}).join('')+'</table>';
+  h+='<h3>Seasonality (average revenue by calendar month)</h3><table><tr><th>Month</th><th>Average revenue</th><th>Observations</th></tr>'+r.season.map(function(s){return '<tr><td>'+esc(s.month_name)+'</td><td>'+inr(s.avg_revenue)+'</td><td>'+s.observations+'</td></tr>';}).join('')+'</table>';
+  if(r.peak) h+='<p><b>Seasonal peak:</b> '+esc(r.peak.month_name)+' &nbsp;|&nbsp; <b>Seasonal trough:</b> '+esc(r.trough.month_name)+'</p>';
+  h+='<h3>Concentration</h3>'+concTable(r.conc_product,'By product')+concTable(r.conc_channel,'By channel')+concTable(r.conc_customer,'By customer');
+  h+='<p class="note">All figures come only from the revenue you entered. HHI (Herfindahl-Hirschman Index) is the sum of squared percentage shares (0–10000). Flags use the common rule of thumb: below 1500 not concentrated, 1500–2500 moderate, above 2500 highly concentrated. Trend slope is a least-squares fit; “rising”/“falling” means the slope exceeds 0.5% of average monthly revenue.</p></div>';
+  out.innerHTML=h;
+  document.getElementById('status').textContent='Calculated from your inputs. Nothing was sent anywhere.';
+}
+function saveInputs(){
+  try{localStorage.setItem('revenue-analyzer-inputs',JSON.stringify({months:document.getElementById('months').value,by_product:document.getElementById('by_product').value,by_channel:document.getElementById('by_channel').value,by_customer:document.getElementById('by_customer').value}));document.getElementById('status').textContent='Inputs saved in this browser (localStorage).';}
+  catch(e){document.getElementById('status').textContent='Could not save in this browser: '+e.message;}
+}
+function download(name,content,type){
+  var b=new Blob([content],{type:type});var a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=name;a.click();setTimeout(function(){URL.revokeObjectURL(a.href);},1000);
+}
+function exportCSV(){
+  var r=window._last; if(!r){document.getElementById('status').textContent='Analyze first, then export.';return;}
+  var lines=['month,revenue,mom_growth_pct,yoy_growth_pct,ma3'];
+  var mom={},yoy={},ma3={};
+  r.mom.forEach(function(g){mom[g.month]=g.growth_pct;});r.yoy.forEach(function(g){yoy[g.month]=g.growth_pct;});r.ma3.forEach(function(g){ma3[g.month]=g.ma3;});
+  r.months.forEach(function(m){lines.push([m.month,m.revenue,mom[m.month]===undefined?'':(mom[m.month]===null?'':mom[m.month]),yoy[m.month]===undefined?'':(yoy[m.month]===null?'':yoy[m.month]),ma3[m.month]===undefined?'':ma3[m.month]].join(','));});
+  lines.push('');lines.push('total_revenue,'+r.total);lines.push('avg_monthly,'+r.avg);lines.push('trend,'+r.trend);
+  download('revenue-analyzer.csv',lines.join('\n'),'text/csv');
+}
+function exportJSON(){
+  var r=window._last; if(!r){document.getElementById('status').textContent='Analyze first, then export.';return;}
+  download('revenue-analyzer.json',JSON.stringify(r,null,1),'application/json');
+}
+(function(){
+  try{var s=JSON.parse(localStorage.getItem('revenue-analyzer-inputs')||'null');if(s){['months','by_product','by_channel','by_customer'].forEach(function(k){if(s[k]) document.getElementById(k).value=s[k];});}}catch(e){}
+})();
+</script>
+</body>
+</html>
